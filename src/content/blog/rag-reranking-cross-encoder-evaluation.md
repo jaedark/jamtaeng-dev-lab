@@ -1,7 +1,7 @@
 ---
 title: "RAG 검색에 Reranker를 붙였는데 성능이 떨어진 이유"
 description: "Vector Search와 RRF 뒤에 Cross Encoder Reranker를 적용하고 Hit@1, Hit@3, MRR로 평가한 결과와 미채택 판단 과정을 정리합니다."
-publishedAt: 2026-08-20
+publishedAt: 2026-08-19
 tags: ["Concept", "AI", "RAG", "Search", "Reranking", "Cross Encoder", "RRF", "Evaluation"]
 draft: false
 ---
