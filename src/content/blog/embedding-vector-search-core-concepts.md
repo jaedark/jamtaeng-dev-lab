@@ -1,7 +1,7 @@
 ---
 title: "Embedding과 Vector Search 핵심 개념"
 description: "Embedding, Cosine Similarity, Top-K, Vector DB가 어떤 관계인지 빠르게 다시 볼 수 있도록 정리한 개념 노트"
-publishedAt: 2026-08-14
+publishedAt: 2026-08-13
 tags: [Concept, AI, Embedding, Vector Search]
 draft: false
 ---
