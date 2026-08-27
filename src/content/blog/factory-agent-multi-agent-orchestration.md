@@ -1,45 +1,67 @@
 ---
 title: "Single Agent를 Multi-Agent Orchestration으로 확장한 과정"
-description: "Factory Agent의 Single Agent 구조를 AgentDefinition, Tool Boundary, Rule-based Routing, Execution Plan, Sequential Multi-Agent Execution으로 확장한 과정을 정리합니다."
+description: "Factory Agent의 Single Agent 구조를 AgentDefinition, Tool Boundary, rule-based routing, execution plan, sequential execution, context propagation 구조로 확장한 DAY10~11 개발 기록입니다."
 publishedAt: 2026-08-27
 tags: ["AI", "Agent", "Multi-Agent", "Orchestration", "Architecture", "Factory Agent"]
 draft: false
 ---
 
-DAY9까지 Factory Agent는 하나의 Agent가 Tool을 선택하고, 실행 결과를 관찰한 뒤 다음 행동을 다시 결정하는 구조였습니다.
+DAY9까지 Factory Agent는 하나의 Agent가 Tool을 선택하고, Tool 결과를 관찰한 뒤 다음 행동을 다시 결정하는 구조였습니다.
 
 ```text
 User
 ↓
-Single Agent
+Agent
 ↓
 Tool Calling
 ↓
 Tool Result
 ↓
-Agent Loop
+Agent 재판단
 ↓
-Final Answer
+Answer
 ```
 
-이 구조는 동작했지만 앞으로 매뉴얼 검색, 유지보수 추천, 보고서 작성까지 한 Agent가 모두 담당하게 되면 역할과 Tool 권한이 점점 복잡해질 가능성이 있었습니다.
+이 구조만으로도 `search_incidents → get_incident → final answer` 같은 Multi-step 실행은 가능했습니다.
 
-그래서 DAY10과 DAY11에서는 Single Agent를 **Multi-Agent + Orchestration 구조**로 확장했습니다.
+하지만 앞으로 Manual 검색, 유지보수 추천, 보고서 생성까지 같은 Agent에 넣기 시작하면 책임과 Tool 권한이 너무 커질 것이라고 판단했습니다.
 
-## 먼저 Agent 역할을 분리했다
+그래서 DAY10~11에서는 기존 Agent Loop를 버리지 않고, **역할을 분리한 Multi-Agent 구조와 그 Agent들을 순서대로 실행하는 Orchestration 구조**로 확장했습니다.
 
-처음부터 Agent 간 호출을 만들지는 않았습니다.
+## 출발점: Single Agent의 책임이 너무 커질 수 있다
 
-먼저 다음 네 역할을 정의했습니다.
+초기 Agent의 Tool은 세 개뿐이었습니다.
 
 ```text
-Incident Analysis Agent
-Knowledge Search Agent
-Maintenance Recommendation Agent
-Report Agent
+search_incidents
+get_incident
+get_equipment_incidents
 ```
 
-각 Agent는 `AgentDefinition`이라는 공통 구조를 사용합니다.
+하지만 프로젝트 계획상 앞으로 다음 기능들이 추가될 예정입니다.
+
+```text
+Equipment Status
+Telemetry
+Alarm
+Manual / SOP Search
+Maintenance History
+Report Generation
+```
+
+하나의 Agent가 모든 역할과 Tool을 가지면 다음 문제가 예상됐습니다.
+
+- System Instruction이 계속 커짐
+- Tool 선택지가 증가함
+- Agent별 책임이 모호해짐
+- 권한 제어가 어려워짐
+- 테스트 범위가 지나치게 커짐
+
+그래서 먼저 “Agent를 어떻게 나눌 것인가?”부터 설계했습니다.
+
+## DAY10: AgentDefinition으로 역할과 권한 분리
+
+공통 설정 구조를 `AgentDefinition`으로 만들었습니다.
 
 ```python
 class AgentDefinition(BaseModel):
@@ -49,27 +71,20 @@ class AgentDefinition(BaseModel):
     allowed_tools: list[str]
 ```
 
-핵심은 Agent마다 실행 코드를 복사하지 않은 것입니다.
+Agent별 차이는 실행 코드가 아니라 이 Definition에 담습니다.
 
-기존 `AgentService`의 Loop를 `run(...)` 형태로 일반화하고 AgentDefinition만 주입하도록 바꿨습니다.
-
-```text
-AgentDefinition
-      ↓
-AgentService.run()
-      ↓
-Shared Agent Loop
-      ↓
-AgentState / AgentStep
-```
-
-기존 `/agent/chat`은 그대로 유지했고, 내부적으로 기본 `Incident Analysis Agent`를 실행하도록 해서 backward compatibility도 유지했습니다.
-
-## Agent별 Tool 권한을 분리했다
-
-Agent마다 필요한 Tool만 사용할 수 있게 했습니다.
+구성한 Agent는 네 개입니다.
 
 ### Incident Analysis Agent
+
+역할:
+
+- 장애 증상 분석
+- 유사 장애 검색
+- 특정 장애 상세 조회
+- 설비별 장애이력 조회
+
+Allowed Tools:
 
 ```text
 search_incidents
@@ -79,13 +94,17 @@ get_equipment_incidents
 
 ### Knowledge Search Agent
 
+향후 Manual / SOP / Knowledge 검색을 담당할 확장 포인트입니다.
+
+현재 실제 Knowledge Tool이 없기 때문에 가짜 Tool을 만들지 않았습니다.
+
 ```text
-[]
+allowed_tools = []
 ```
 
-아직 Manual/SOP Tool이 없기 때문에 없는 기능을 가짜로 만들지 않았습니다.
-
 ### Maintenance Recommendation Agent
+
+현재 보유한 Incident의 Cause / Action / Result를 근거로 유지보수 조치를 추천합니다.
 
 ```text
 search_incidents
@@ -94,15 +113,93 @@ get_incident
 
 ### Report Agent
 
+이미 만들어진 분석 결과를 사람이 읽기 좋은 형태로 정리합니다.
+
+DB를 다시 검색하는 역할이 아니므로 Tool을 주지 않았습니다.
+
 ```text
-[]
+allowed_tools = []
 ```
 
-Report Agent는 이미 만들어진 분석 결과를 정리하는 역할이므로 Incident DB Tool을 직접 사용하지 않도록 했습니다.
+## Agent Loop는 복사하지 않았다
 
-## Tool Boundary 구현 중 발견한 버그
+Multi-Agent를 만든다고 해서 Agent마다 별도 Loop를 만들면 코드가 바로 중복됩니다.
 
-이번 단계에서 가장 기억에 남은 문제는 빈 `allowed_tools` 처리였습니다.
+피하고 싶었던 구조는 다음과 같습니다.
+
+```text
+IncidentAgent
+→ while loop
+
+KnowledgeAgent
+→ while loop
+
+MaintenanceAgent
+→ while loop
+
+ReportAgent
+→ while loop
+```
+
+대신 기존 `AgentService`의 Loop를 일반화했습니다.
+
+```text
+AgentDefinition
+↓
+AgentService.run(...)
+↓
+Shared Agent Loop
+↓
+AgentState / AgentStep
+↓
+Tool Execution
+```
+
+기존 `/agent/chat`의 동작도 유지했습니다.
+
+```python
+AgentService.chat(...)
+```
+
+는 내부적으로 기본 `INCIDENT_ANALYSIS_AGENT`를 사용하도록 해 이전 API와 테스트를 깨뜨리지 않았습니다.
+
+## Tool 권한을 LLM과 Runtime에서 두 번 제한
+
+Agent별로 `allowed_tools`를 만들었기 때문에 LLM에게 전달하는 Tool Schema도 해당 목록으로 필터링했습니다.
+
+```text
+AgentDefinition.allowed_tools
+↓
+Tool Schema Filtering
+↓
+LLM
+```
+
+그리고 LLM이 Tool 호출을 요청한 뒤에도 Runtime에서 다시 검사합니다.
+
+```text
+Function Call
+↓
+Tool Registry Validation
+↓
+Agent Allowed Tool Validation
+↓
+Tool Execution
+```
+
+즉 두 단계의 방어를 갖습니다.
+
+```text
+1차
+허용된 Tool만 LLM에 노출
+
+2차
+실행 직전 Runtime Allowlist 검사
+```
+
+## 리뷰에서 찾은 allowed_tools=[] 버그
+
+DAY10 구현을 검토하면서 의미 있는 버그도 하나 발견했습니다.
 
 처음 구현은 다음과 비슷했습니다.
 
@@ -112,32 +209,31 @@ selected_tools = set(
 )
 ```
 
-겉보기에는 자연스러웠지만 문제가 있었습니다.
+문제는 Python에서 빈 리스트 `[]`가 False로 평가된다는 것입니다.
 
-Python에서 빈 리스트 `[]`는 False로 평가됩니다.
-
-따라서 Report Agent처럼 다음 설정을 넣어도:
+Report Agent는 의도적으로:
 
 ```python
 allowed_tools = []
 ```
 
-실제로는:
+였지만 실제 계산은:
 
 ```text
 []
-→ False
-→ registry.keys()
-→ 모든 Tool Schema 노출
+↓
+False
+↓
+registry.keys()
+↓
+모든 Tool Schema 노출
 ```
 
 이 되어버렸습니다.
 
-Runtime Allowlist에서 실제 실행은 차단하고 있었기 때문에 완전히 권한이 뚫린 것은 아니었습니다.
+Runtime Allowlist가 실제 실행은 차단했기 때문에 Tool이 실행되는 문제는 없었지만, **Tool이 없는 Agent에게 불필요한 Tool을 보여주지 않는다**는 설계 의도에는 맞지 않았습니다.
 
-하지만 설계 의도는 "Report Agent에게 Incident Tool을 아예 보여주지 않는다"였기 때문에 수정이 필요했습니다.
-
-최종적으로 `None`과 빈 리스트를 분리했습니다.
+수정은 `None`과 빈 리스트의 의미를 구분하는 방식으로 했습니다.
 
 ```python
 if allowed_tools is None:
@@ -146,57 +242,89 @@ else:
     selected_tools = set(allowed_tools)
 ```
 
-의미도 명확해졌습니다.
+이제 의미가 정확해졌습니다.
 
 ```text
 None
-= 기존 호환성을 위해 모든 Tool
+= 별도 제한 없음 / 기존 전체 Tool
 
 []
 = 명시적으로 Tool 없음
 ```
 
-그리고 Tool 권한은 두 단계에서 확인하도록 했습니다.
+이 수정은 별도 커밋으로 반영했습니다.
 
 ```text
-1차
-LLM에게 허용된 Tool Schema만 전달
-
-2차
-Runtime에서도 allowed_tools 재검증
+53b798c
+fix: honor empty allowed_tools in tool schema filtering
 ```
 
-이 경험을 통해 **Defense in Depth(다층 방어)** 를 Agent Tool 설계에도 적용할 수 있다는 점을 이해했습니다.
+이 경험을 통해 권한은 실행 시점에만 차단하는 것보다 **LLM에게 처음부터 불필요한 선택지를 주지 않는 것이 더 낫다**는 점을 확인했습니다.
 
-## Multi-Agent를 만들었다고 Orchestration이 끝난 것은 아니었다
+## DAY11: Agent를 나눴다면 누가 순서를 정할까
 
-DAY10에서 Agent를 나누고 나니 다음 문제가 생겼습니다.
+Agent Definition을 네 개 만들었지만 이 상태만으로는 Multi-Agent가 협업하지 않습니다.
 
 ```text
-사용자:
-"Robot-01 장애 원인을 분석하고 예방 정비 방법 추천해줘"
+Incident Analysis Agent
+Knowledge Search Agent
+Maintenance Recommendation Agent
+Report Agent
 ```
 
-이 요청은 하나의 Agent만 선택하면 충분하지 않습니다.
+사용자 요청에 따라 어떤 Agent를 실행할지, 여러 역할이 필요하다면 어떤 순서로 실행할지를 결정해야 합니다.
 
-필요한 역할은 두 개입니다.
+그래서 `AgentOrchestrator`를 추가했습니다.
+
+초기에는 **Rule-based Routing(규칙 기반 라우팅)** 으로 시작했습니다.
+
+예를 들어 요청에 다음 Intent가 있는지 Keyword로 판단합니다.
 
 ```text
-Incident Analysis
-Maintenance Recommendation
+장애 / 원인 / 분석
+→ incident_analysis
+
+매뉴얼 / SOP / 가이드
+→ knowledge_search
+
+정비 / 유지보수 / 교체
+→ maintenance_recommendation
+
+보고서 / 리포트 / 정리
+→ report
 ```
 
-그래서 DAY11에서는 `AgentOrchestrator`를 확장했습니다.
+LLM 기반 Router를 바로 넣지 않은 이유는 현재 단계에서는 Routing 구조 자체를 먼저 명확하게 검증하고 싶었기 때문입니다.
 
-처음에는 기존 `select_agent()`를 유지하면서 단일 Agent Routing을 지원했습니다.
+## Single Agent 선택과 Execution Plan은 다르다
 
-그리고 복합 요청을 위해 `build_execution_plan()`을 추가했습니다.
+기존 `select_agent()`는 하나의 Agent만 선택합니다.
 
-## AgentExecutionPlan
+```text
+User
+↓
+select_agent
+↓
+maintenance_recommendation
+```
 
-Execution Plan은 어떤 Agent들이 어떤 순서로 실행될지 명시합니다.
+하지만 복합 요청에서는 하나만 선택해서는 부족합니다.
 
-구조는 다음과 같습니다.
+```text
+Robot-01 장애 원인을 분석하고 예방 정비 방법 추천해줘
+```
+
+필요한 작업은 두 개입니다.
+
+```text
+incident_analysis
+↓
+maintenance_recommendation
+```
+
+그래서 `build_execution_plan()`을 추가했습니다.
+
+계획은 다음 형태로 구조화했습니다.
 
 ```text
 AgentExecutionPlan
@@ -206,76 +334,80 @@ AgentExecutionPlan
 └─ total_steps
 ```
 
-각 Step에는 다음 정보가 있습니다.
+각 Step에는 의존 Agent도 기록합니다.
 
 ```text
-step
-agent_name
-depends_on
+Step 1
+incident_analysis
+
+Step 2
+maintenance_recommendation
+Depends On: incident_analysis
 ```
 
-Intent Detection은 현재 단순한 Keyword Rule 기반으로 구현했습니다.
-
-예를 들어:
+Agent 실행 순서는 입력 문장의 등장 순서가 아니라 시스템에서 정의한 작업 흐름 순서를 따르게 했습니다.
 
 ```text
-"장애", "원인", "고장"
-→ incident_analysis
-
-"매뉴얼", "SOP"
+incident_analysis
 → knowledge_search
-
-"정비", "예방 정비"
 → maintenance_recommendation
-
-"보고서", "정리해줘"
 → report
 ```
 
-복합 요청에서는 중복 Intent를 제거하고 정해진 실행 순서로 정렬합니다.
+## Execution Plan을 실제로 실행하기
 
-```text
-Incident Analysis
-→ Knowledge Search
-→ Maintenance Recommendation
-→ Report
-```
+다음 단계는 계획만 만드는 것이 아니라 실제로 Agent를 순서대로 실행하는 것이었습니다.
 
-## 실제로 여러 Agent를 순차 실행했다
-
-Planning만으로는 Multi-Agent 실행이 아닙니다.
-
-그래서 `run_execution_plan()`을 추가했습니다.
-
-실행 흐름은 다음과 같습니다.
+`run_execution_plan()` 흐름은 다음과 같습니다.
 
 ```text
 User Message
 ↓
 build_execution_plan()
 ↓
-Agent 1 실행
+Step 1 AgentDefinition 조회
+↓
+AgentService.run()
 ↓
 결과 저장
 ↓
-Agent 2 입력에 이전 결과 전달
+다음 Agent Input 생성
 ↓
-Agent 2 실행
+Step 2 AgentService.run()
 ↓
 ...
 ↓
-마지막 Agent Output
+Final Output
 ```
 
-실제 코드에서는 기존 `AgentService.run()`을 그대로 재사용했습니다.
+중요한 점은 여기서도 Agent 실행 로직을 새로 만들지 않았다는 것입니다.
 
-Agent별 Loop를 새로 만들지 않았습니다.
+```python
+AgentService.run(
+    db=db,
+    agent_definition=agent_definition,
+    message=agent_input,
+    max_steps=max_steps,
+)
+```
 
-## 이전 Agent 결과를 다음 Agent에게 전달하기
+DAY10에서 만든 Shared Runner를 그대로 재사용했습니다.
 
-Multi-Agent에서 중요한 부분은 앞 Agent의 결과가 다음 Agent에게 전달되는 것입니다.
+## 이전 Agent 결과를 다음 Agent에게 전달
 
-두 번째 Agent부터는 다음 형태의 입력을 생성했습니다.
+Agent를 순차 실행하는 것만으로는 충분하지 않습니다.
+
+앞 Agent가 알아낸 내용을 뒤 Agent가 사용할 수 있어야 합니다.
+
+그래서 Agent Input에 두 정보를 유지했습니다.
+
+```text
+Original User Request
++
+Previous Agent Results
+```
+
+예를 들어:
 
 ```text
 Original User Request:
@@ -284,24 +416,60 @@ Robot-01 장애 원인을 분석하고 예방 정비 방법 추천해줘
 Previous Agent Results (reference context):
 
 [incident_analysis]
-...분석 결과...
+베어링 마모 가능성이 높고 유사 장애에서 베어링 교체로 해결됨
 ```
 
-세 번째 Agent가 있다면 앞의 결과들이 계속 누적됩니다.
+이 Context를 Maintenance Recommendation Agent가 전달받습니다.
+
+3개 이상의 Agent를 실행하는 경우에는 이전 결과들을 계속 누적합니다.
 
 ```text
-Original User Request
-+
 [incident_analysis]
-+
+...
+
 [knowledge_search]
-↓
-Maintenance Recommendation Agent
+...
+
+→ maintenance_recommendation
 ```
 
-이를 통해 각 Agent가 완전히 독립적으로 같은 요청을 다시 해석하는 것이 아니라, 앞 단계의 결과를 참고해서 다음 작업을 수행할 수 있게 했습니다.
+이 구조를 통해 각 Agent가 독립적으로 처음부터 다시 분석하는 대신 앞 단계 결과를 참고할 수 있게 됐습니다.
 
-## 실제 실행 예시
+## Multi-Agent 실행 결과도 구조화
+
+실행 결과는 두 모델로 남겼습니다.
+
+```text
+AgentExecutionResult
+├─ step
+├─ agent
+└─ output
+```
+
+```text
+MultiAgentExecutionResult
+├─ plan
+├─ steps
+└─ final_output
+```
+
+현재 `final_output`은 마지막으로 실행된 Agent의 결과입니다.
+
+예를 들어:
+
+```text
+incident_analysis
+↓
+maintenance_recommendation
+```
+
+이라면 `maintenance_recommendation` 결과가 최종 결과가 됩니다.
+
+마지막 단계가 Report Agent라면 Report 결과가 자연스럽게 최종 응답 역할을 합니다.
+
+현재는 별도 Final Synthesis Agent를 추가하지 않았습니다. 실제 평가에서 정보 누락이나 결과 충돌이 발견되기 전까지는 불필요한 계층을 늘리지 않는 것이 낫다고 판단했습니다.
+
+## 실제 Execution Plan 예시
 
 입력:
 
@@ -309,74 +477,154 @@ Maintenance Recommendation Agent
 Robot-01 장애 원인을 분석하고 예방 정비 방법 추천해줘
 ```
 
-Execution Plan:
+계획:
 
 ```text
-1. incident_analysis
-2. maintenance_recommendation
+Step 1
+incident_analysis
+
+Step 2
+maintenance_recommendation
 ```
 
 실행:
 
 ```text
+Original Request
+↓
+Incident Analysis Agent
+↓
+Incident Result
+↓
+Original Request + Incident Result
+↓
+Maintenance Recommendation Agent
+↓
+Final Output
+```
+
+더 복잡한 요청도 계획할 수 있습니다.
+
+```text
+장애 원인을 분석하고 관련 매뉴얼을 찾아서
+예방 정비 방안을 보고서로 정리해줘
+```
+
+```text
 incident_analysis
 ↓
-분석 결과 누적
+knowledge_search
 ↓
 maintenance_recommendation
 ↓
-final_output
+report
 ```
 
-현재 `final_output`은 마지막 Agent의 output을 그대로 사용합니다.
+현재 Knowledge Search Agent에는 실제 Tool이 아직 없기 때문에 이 전체 흐름이 곧 실제 생산 기능이라는 뜻은 아닙니다. DAY10~11에서는 **역할 분리와 실행 구조를 먼저 만든 것**입니다.
 
-별도의 Final Synthesis Agent는 아직 만들지 않았습니다.
+## 테스트는 41개에서 83개까지 늘었다
 
-실제 품질 평가에서 마지막 결과가 앞 단계 정보를 누락하거나 여러 Agent의 결과를 제대로 합치지 못하는 문제가 확인될 때 추가하는 것이 더 합리적이라고 판단했습니다.
+DAY9 종료 시점에는 전체 테스트가 다음과 같았습니다.
 
-## 테스트 수가 83개까지 늘었다
+```text
+41 passed
+```
 
-DAY9 기준 전체 테스트는 41개였습니다.
+DAY10에서 Agent Definition과 Tool Boundary 테스트가 추가됐고, DAY11에서는 Routing / Execution Plan / Sequential Execution / Context Propagation 테스트를 추가했습니다.
 
-Multi-Agent Foundation과 Orchestration을 거치면서 테스트는 다음까지 늘었습니다.
+최종 결과는:
 
 ```text
 83 passed
 2 warnings
 ```
 
-추가 검증 항목에는 다음이 포함됐습니다.
+입니다.
 
-- Agent Definition 설정
-- Agent별 allowed_tools
-- 빈 allowed_tools Tool Schema 차단
+주요 검증 항목은 다음과 같습니다.
+
+- Agent별 name / role / allowed_tools
+- Tool Schema Filtering
+- Runtime Allowlist
 - Single Agent Routing
-- 복합 Intent Detection
-- Execution Plan 생성
-- 중복 Intent 제거
-- Agent 실행 순서
-- Previous Result Propagation
-- Original Message Preservation
-- 3개 Agent 결과 누적
-- 4개 Agent 전체 실행
-- final_output 검증
-- 기존 Agent 기능 Regression 검증
+- Multi-Agent Execution Plan
+- 2 Agent Sequential Execution
+- 3 Agent Context 누적
+- 4 Agent Execution
+- Original Message 보존
+- Previous Result 전달
+- Step Result 보존
+- 마지막 Agent 결과의 final_output 반환
+- 기존 DAY1~9 회귀 테스트
 
-## DAY9와 지금 구조 비교
+## 커밋 흐름
 
-### DAY9
+이번 단계의 구조 변화는 커밋에서도 순서대로 확인할 수 있습니다.
 
 ```text
-User
-↓
-Single Agent
-↓
-Agent Loop
-↓
-Tool Calling
+e5e99fd
+feat: add multi-agent foundation
+
+53b798c
+fix: honor empty allowed_tools in tool schema filtering
+
+cfeec20
+feat: add rule-based multi-agent orchestrator
+
+460e574
+feat: add multi-agent execution planning
+
+0d5fa65
+feat: add sequential multi-agent execution
 ```
 
-### DAY10~11
+## 구현하면서 이해한 점
+
+### 1. Multi-Agent와 Orchestration은 같은 것이 아니다
+
+```text
+Multi-Agent
+= 역할을 나눈다
+
+Orchestration
+= 나눈 역할을 연결한다
+```
+
+AgentDefinition 네 개를 만드는 것과 그 네 Agent를 실제로 협업시키는 것은 별개의 문제였습니다.
+
+### 2. Agent를 늘려도 실행 엔진은 공유할 수 있다
+
+Agent가 네 개라고 Agent Loop도 네 개 필요한 것은 아니었습니다.
+
+```text
+AgentDefinition
+↓
+Shared Runner
+```
+
+구조가 중복을 크게 줄였습니다.
+
+### 3. 권한은 LLM 노출과 Runtime 실행을 모두 통제해야 한다
+
+`allowed_tools=[]` 버그는 Runtime에서 차단된다고 끝이 아니었습니다.
+
+LLM에게 불필요한 Tool을 보여주지 않는 것도 Agent 설계의 일부였습니다.
+
+### 4. Multi-Agent의 핵심은 Context 전달이다
+
+Agent를 여러 번 호출하는 것 자체보다 앞 Agent의 결과를 뒤 Agent가 실제로 활용할 수 있어야 의미가 있었습니다.
+
+```text
+Agent A Output
+↓
+Agent B Context
+```
+
+이 연결이 있어야 하나의 Workflow로 동작합니다.
+
+## 현재 Factory Agent 구조
+
+DAY11까지 진행하면서 구조는 다음 단계까지 왔습니다.
 
 ```text
 User
@@ -385,49 +633,23 @@ Orchestrator
 ↓
 Execution Plan
 ↓
-Agent 1
+Agent
 ↓
-Agent 2
-↓
-Agent 3
-↓
-Tool Calling / Agent Loop
-```
-
-Agent 내부 실행 구조를 버린 것이 아니라 그 위에 Orchestration 계층을 하나 더 만든 것입니다.
-
-## 현재 구조의 한계
-
-아직 완성된 Multi-Agent 시스템은 아닙니다.
-
-첫째, Routing이 Keyword Rule 기반입니다.
-
-둘째, Knowledge Search Agent에는 실제 Manual/SOP Tool이 없습니다.
-
-셋째, Maintenance 전용 데이터와 Tool도 아직 없습니다.
-
-넷째, 최종 결과는 마지막 Agent Output을 그대로 사용합니다.
-
-하지만 지금 단계의 목적은 모든 기능을 완성하는 것이 아니라 **역할 분리 → 실행 계획 → 순차 실행 → Context 전달**의 기본 구조를 만드는 것이었습니다.
-
-## 이번 단계에서 이해한 점
-
-이번 구현을 통해 Tool Calling과 Orchestration의 차이가 더 명확해졌습니다.
-
-```text
 Tool Calling
-= Agent 내부에서 어떤 Tool을 사용할지 선택
-
-Orchestration
-= 시스템 수준에서 어떤 Agent를 어떤 순서로 실행할지 결정
+↓
+Tool
+↓
+Agent Result
+↓
+Next Agent Context
+↓
+Final Output
 ```
 
-그리고 Multi-Agent에서 중요한 것은 Agent 개수 자체가 아니라 다음 세 가지라는 것도 확인했습니다.
+처음에는 RAG 검색 시스템으로 시작했지만 이제는 여러 전문 Agent가 역할을 나누고 실행 흐름을 조정하는 구조까지 확장됐습니다.
 
-```text
-역할 경계
-Tool 권한 경계
-Agent 간 Context 전달
-```
+다음 단계에서는 내부 Python Tool 연결을 넘어 **MCP(Model Context Protocol)** 를 학습하고, Tool을 표준 프로토콜로 제공하는 구조를 실험할 예정입니다.
 
-다음 단계에서는 이 내부 Tool 구조를 **MCP(Model Context Protocol)** 로 확장해 Tool을 표준 인터페이스로 제공하고 발견하는 방식을 학습할 예정입니다.
+## 한 문장으로 정리
+
+> **DAY10~11의 핵심은 Agent를 여러 개 만든 것이 아니라, 기존 Agent Loop를 공유하면서 역할·Tool 권한을 분리하고, Execution Plan과 Context Propagation으로 여러 Agent가 하나의 작업 흐름을 수행하게 만든 것입니다.**
