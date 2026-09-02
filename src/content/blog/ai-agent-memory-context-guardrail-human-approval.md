@@ -2,7 +2,7 @@
 title: "AI Agent의 Memory와 Guardrail은 왜 필요할까? Context와 Human Approval까지 이해하기"
 description: "AI Agent에서 Context와 Memory의 차이, Tool 권한과 Guardrail의 역할, 위험한 Action Tool에 Human Approval이 필요한 이유를 Factory Agent 학습 흐름으로 정리했습니다."
 publishedAt: 2026-09-02
-tags: ["AI", "Agent", "Memory", "Context", "Guardrail", "Human Approval", "Factory Agent"]
+tags: ["Concept", "AI", "Agent", "Memory", "Context", "Guardrail", "Human Approval", "Factory Agent"]
 draft: false
 ---
 
