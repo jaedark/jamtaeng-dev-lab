@@ -1,6 +1,6 @@
 ---
 title: "Factory Agent에 Session Memory와 Human Approval을 추가한 과정"
-description: "DAY16~17에서 Session Memory, ContextBuilder, Guardrail, Human Approval, exactly-once approval state를 Factory Agent에 적용한 구현 기록입니다."
+description: "DAY16~17에서 Session Memory, ContextBuilder, Guardrail, Human Approval과 동일 approval_id의 중복 실행 방지 상태 전이를 Factory Agent에 적용한 구현 기록입니다."
 publishedAt: 2026-09-02
 tags: ["AI", "Agent", "Memory", "Guardrail", "Human Approval", "Architecture", "Factory Agent"]
 draft: false
@@ -384,7 +384,7 @@ Maintenance Request 중복 생성
 
 그래서 후속 수정에서 `EXECUTED` 상태를 추가했습니다.
 
-## Approval 상태를 one-shot으로 변경
+## Approval에 실행 완료 상태를 추가
 
 최종 상태 전이는 다음과 같습니다.
 
@@ -435,7 +435,7 @@ call_count == 1 유지
 
 를 검증했습니다.
 
-즉 이번 Approval은 단순 승인 플래그가 아니라 **한 번만 실행 가능한 Action State**에 가까워졌습니다.
+즉 현재 구현은 **인메모리 ApprovalStore와 정상 approve API 경로를 기준으로 동일 `approval_id`의 중복 실행을 막는 상태 전이**입니다. 분산 트랜잭션 수준의 exactly-once 실행을 보장하는 구조는 아닙니다.
 
 ## DAY17 결과
 
@@ -454,7 +454,7 @@ d9a15ca
 feat: add guardrails and human approval
 
 18ee612
-approval exactly-once follow-up
+중복 승인 실행 방지 후속 수정
 ```
 
 ## 최종 구조
